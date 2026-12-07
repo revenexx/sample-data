@@ -41,8 +41,11 @@ check "last.json records code 143" "$([ "$(jq -r .code "$SAMPLE_DATA_RUN_DIR/las
 out=$(./sample-data --stop); check "--stop with no run says so" "$([ "$out" = "no run" ] && echo 0 || echo 1)"
 
 # 4. two runs started at once: exactly one wins
-for i in 1 2 3 4; do (bash -c 'source lib/lock.sh; run_lock_acquire load x; sleep 2' >/dev/null 2>&1; echo $? >> "$SAMPLE_DATA_RUN_DIR/codes") & done
+for i in 1 2 3 4; do (bash -c 'source lib/lock.sh; run_lock_acquire load x; sleep 2' >/dev/null 2>"$SAMPLE_DATA_RUN_DIR/err$i"; echo "$? $i" >> "$SAMPLE_DATA_RUN_DIR/codes") & done
 wait
-check "of four simultaneous runs one gets the lock" "$([ "$(grep -c '^0$' "$SAMPLE_DATA_RUN_DIR/codes")" = 1 ] && [ "$(grep -c '^3$' "$SAMPLE_DATA_RUN_DIR/codes")" = 3 ] && echo 0 || echo 1)"
+r=$([ "$(grep -c '^0 ' "$SAMPLE_DATA_RUN_DIR/codes")" = 1 ] && [ "$(grep -c '^3 ' "$SAMPLE_DATA_RUN_DIR/codes")" = 3 ] && echo 0 || echo 1)
+check "of four simultaneous runs one gets the lock" "$r"
+# The race has failed now and then on CI only; show each contender's exit code and what it said.
+[ "$r" = 0 ] || while read -r c i; do echo "  run $i exited $c: $(tr '\n' ' ' < "$SAMPLE_DATA_RUN_DIR/err$i")"; done < "$SAMPLE_DATA_RUN_DIR/codes"
 
 [ "$FAILS" = 0 ] && echo "all passed" || { echo "$FAILS failed"; exit 1; }
