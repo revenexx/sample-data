@@ -9,5 +9,4 @@ metadata:
 spec:
   type: other
   owner: group:default/developer-experience
-  system: revenue-cloud
   lifecycle: experimental
