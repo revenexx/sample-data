@@ -40,12 +40,22 @@ check "lock is gone after --stop" "$([ ! -d "$SAMPLE_DATA_RUN_DIR/lock" ] && ech
 check "last.json records code 143" "$([ "$(jq -r .code "$SAMPLE_DATA_RUN_DIR/last.json")" = 143 ] && echo 0 || echo 1)"
 out=$(./sample-data --stop); check "--stop with no run says so" "$([ "$out" = "no run" ] && echo 0 || echo 1)"
 
-# 4. two runs started at once: exactly one wins
-for i in 1 2 3 4; do (bash -c 'source lib/lock.sh; run_lock_acquire load x; sleep 2' >/dev/null 2>"$SAMPLE_DATA_RUN_DIR/err$i"; echo "$? $i" >> "$SAMPLE_DATA_RUN_DIR/codes") & done
-wait
-r=$([ "$(grep -c '^0 ' "$SAMPLE_DATA_RUN_DIR/codes")" = 1 ] && [ "$(grep -c '^3 ' "$SAMPLE_DATA_RUN_DIR/codes")" = 3 ] && echo 0 || echo 1)
-check "of four simultaneous runs one gets the lock" "$r"
-# The race has failed now and then on CI only; show each contender's exit code and what it said.
-[ "$r" = 0 ] || while read -r c i; do echo "  run $i exited $c: $(tr '\n' ' ' < "$SAMPLE_DATA_RUN_DIR/err$i")"; done < "$SAMPLE_DATA_RUN_DIR/codes"
+# 4. several runs started at once: exactly one wins, also when mkdir reports success for a
+# directory that somebody else has just created (uutils coreutils, Ubuntu 26.04)
+race() { # race NAME [PATH]
+  rm -f "$SAMPLE_DATA_RUN_DIR/codes"
+  local i r
+  for i in 1 2 3 4; do (PATH=${2:-$PATH} bash -c 'source lib/lock.sh; run_lock_acquire load x; sleep 2' >/dev/null 2>"$SAMPLE_DATA_RUN_DIR/err$i"; echo "$? $i" >> "$SAMPLE_DATA_RUN_DIR/codes") & done
+  wait
+  r=$([ "$(grep -c '^0 ' "$SAMPLE_DATA_RUN_DIR/codes")" = 1 ] && [ "$(grep -c '^3 ' "$SAMPLE_DATA_RUN_DIR/codes")" = 3 ] && echo 0 || echo 1)
+  check "$1" "$r"
+  # Show each contender's exit code and what it said.
+  [ "$r" = 0 ] || while read -r c i; do echo "  run $i exited $c: $(tr '\n' ' ' < "$SAMPLE_DATA_RUN_DIR/err$i")"; done < "$SAMPLE_DATA_RUN_DIR/codes"
+}
+race "of four simultaneous runs one gets the lock"
+SHIM=$SAMPLE_DATA_RUN_DIR/shim; mkdir "$SHIM"
+printf '#!/bin/sh\n%s "$@" 2>/dev/null || { for d; do :; done; [ -d "$d" ]; }\n' "$(command -v mkdir)" > "$SHIM/mkdir"
+chmod +x "$SHIM/mkdir"
+race "and one gets it when mkdir is not atomic" "$SHIM:$PATH"
 
 [ "$FAILS" = 0 ] && echo "all passed" || { echo "$FAILS failed"; exit 1; }
