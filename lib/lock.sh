@@ -2,12 +2,16 @@
 # One run at a time. Every engine (load, remove, test order) takes the lock in
 # .run/lock before it touches the tenant; a second run refuses while it is held.
 #
+#   .run/lock/claim    empty; whoever created it holds the lock
 #   .run/lock/info     key=value lines: pid, pidstart, pgid, action, scopes, started, dry, events
 #   .run/last.json     how the last run ended (code, events file), written before the lock goes
 #   .run/events-*.jsonl  the run's progress events (what the terminal UI follows)
 #
-# The lock is a directory: mkdir is atomic. A lock whose process is gone (kill -9,
-# power loss) is stale and is taken over. Bash 3.2 compatible.
+# The lock is a directory with a claim file in it. mkdir alone is not enough: the
+# mkdir of uutils coreutils (Ubuntu 26.04) can report success to several processes
+# that create the same directory at once. The claim file is created by the shell with
+# noclobber (O_EXCL), so exactly one of them gets it. A lock whose process is gone
+# (kill -9, power loss) is stale and is taken over. Bash 3.2 compatible.
 
 RUN_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 RUN_DIR=${SAMPLE_DATA_RUN_DIR:-$RUN_ROOT/.run}
@@ -62,11 +66,20 @@ run_status() {
   esac
 }
 
+# Create the lock, or fail when somebody else has it.
+run_lock_take() { mkdir "$RUN_LOCK" 2>/dev/null && (set -C; : > "$RUN_LOCK/claim") 2>/dev/null; }
+
+# Let go of the lock in one step, so nobody can claim it while its files are being deleted.
+run_lock_drop() {
+  local dead=$RUN_DIR/lock.dead.$$
+  mv "$RUN_LOCK" "$dead" 2>/dev/null && rm -rf "$dead"
+}
+
 # run_lock_acquire ACTION SCOPES: ACTION is load, remove or order; SCOPES the packs (and base) it visits.
 run_lock_acquire() {
   local action=$1 scopes=${2:-} tries=0 spins=0 state started dead
   mkdir -p "$RUN_DIR" || { echo "cannot create $RUN_DIR" >&2; exit 1; }
-  while ! mkdir "$RUN_LOCK" 2>/dev/null; do
+  while ! run_lock_take; do
     spins=$((spins + 1))
     [ "$spins" -le 100 ] || { echo "cannot take the run lock $RUN_LOCK" >&2; exit 1; }
     state=$(run_lock_state)
@@ -94,7 +107,8 @@ run_lock_acquire() {
     printf 'started=%s\n' "$started"
     printf 'dry=%s\n' "${DRY_RUN:-0}"
     printf 'events=%s\n' "$SEED_EVENTS"
-  } > "$RUN_LOCK/info.tmp" && mv "$RUN_LOCK/info.tmp" "$RUN_LOCK/info"
+  } > "$RUN_LOCK/info.tmp" && mv "$RUN_LOCK/info.tmp" "$RUN_LOCK/info" ||
+    { echo "lost the run lock $RUN_LOCK while taking it" >&2; exit 1; }
   RUN_HELD=1
   RUN_ACTION=$action; RUN_SCOPES=$scopes; RUN_STARTED=$started
   trap 'run_lock_release "$?"' EXIT
@@ -121,7 +135,7 @@ run_lock_release() {
     --argjson ended "$(date +%s)" --argjson code "${1:-0}" --arg events "${SEED_EVENTS:-}" \
     '{pid: $pid, action: $action, scopes: $scopes, started: $started, ended: $ended, code: $code, events: $events}' \
     > "$RUN_DIR/last.json.tmp" 2>/dev/null && mv "$RUN_DIR/last.json.tmp" "$RUN_DIR/last.json"
-  rm -rf "$RUN_LOCK"
+  run_lock_drop
 }
 
 # All descendants of a pid, deepest first.
@@ -159,6 +173,6 @@ run_stop() {
   done
   run_signal KILL
   sleep 0.3
-  rm -rf "$RUN_LOCK"
+  run_lock_drop
   echo "killed: $desc (it did not stop in 15 s)"
 }
